@@ -1,1 +1,554 @@
-<h1>你好，这是我的主页</h1>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Merry Christmas</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+
+// ============ 全局参数 ============
+const TREE_HEIGHT = 12.0;
+const TAU         = Math.PI * 2;
+
+// 最终视角：俯视，跟原来那版一模一样
+const CAM_DIST    = 13;
+const CAM_HEIGHT  = 6.0;
+const PITCH       = -0.25;      // 负 = 俯视
+
+// 开场镜头：拉远一点、相机压低、微微仰视，再缓缓推回上面那个视角
+const CAM_FAR     = 0.36;       // 开场额外拉远的比例
+const CAM_LOW     = 3.6;        // 开场相机压低多少
+const CAM_UP      = 0.52;       // 开场把俯角抬成仰角（弧度）
+
+// 引入段：先从远处旋转着推近、由暗到亮，到位后才开始汇聚
+// 后面所有时序整体平移 LEAD 秒，相对关系一点不变
+const LEAD       = 1.7;         // 引入时长（秒）
+const LEAD_FAR   = 0.9;         // 在 cameraAt(0) 基础上再拉远多少
+const LEAD_SPIN  = 1.7;         // 引入段旋转进来的弧度
+
+// 粒子数量（会按屏幕大小自动打折）
+const BASE_TREE   = 50000;
+const BASE_GROUND = 4000;
+const BASE_STAR   = 1200;
+const BASE_HEART  = 1000;
+const SNOW_COUNT  = 10;
+
+// 转速：原版 0.0045 / 帧
+const SPIN = 0.0045;
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d', { alpha: false });
+let W = 0, H = 0, DPR = 1, bg = null;
+
+function resize() {
+  W = window.innerWidth;
+  H = window.innerHeight;
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width  = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  canvas.style.width  = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  // 黑底里透出一点点暖色，比纯黑软，别做成那种渐变贺卡
+  bg = ctx.createRadialGradient(W * 0.5, H * 0.46, 0, W * 0.5, H * 0.46, Math.max(W, H) * 0.8);
+  bg.addColorStop(0, '#0d0908');
+  bg.addColorStop(1, '#000000');
+}
+resize();
+
+// 小屏少画一点，别把手机卡死
+let Q = Math.min(1, (W * H) / (1500 * 850));
+if (W < 768) Q *= 0.5;
+const N_TREE   = Math.max(3000, Math.round(BASE_TREE   * Q));
+const N_GROUND = Math.max(300,  Math.round(BASE_GROUND * Q));
+const N_STAR   = Math.max(100,  Math.round(BASE_STAR   * Q));
+const N_HEART  = Math.max(100,  Math.round(BASE_HEART  * Q));
+const N = N_TREE + N_GROUND + N_STAR + N_HEART;
+
+// 点存成定型数组，比五万个小数组轻得多
+const X = new Float32Array(N);
+const Y = new Float32Array(N);
+const Z = new Float32Array(N);
+let n = 0;
+
+// 颜色量化成 512 档，同色一次 fillStyle 批量画
+const palette = new Array(512);
+const buckets = new Array(512);
+
+function rnd(a, b) { return a + Math.random() * (b - a); }
+function rndInt(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
+function byte(v) { return v < 0 ? 0 : (v > 255 ? 255 : Math.round(v)); }
+function gauss() {
+  const u = 1 - Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * Math.random());
+}
+
+function put(x, y, z, r, g, b) {
+  r = byte(r); g = byte(g); b = byte(b);
+  X[n] = x; Y[n] = y; Z[n] = z;
+  const ci = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+  if (!palette[ci]) {
+    palette[ci] = 'rgb(' + ((r >> 5) * 32 + 16) + ',' +
+                           ((g >> 5) * 32 + 16) + ',' +
+                           ((b >> 5) * 32 + 16) + ')';
+  }
+  if (!buckets[ci]) buckets[ci] = [];
+  buckets[ci].push(n);
+  n++;
+}
+
+// ============ 生成圣诞树 ============
+function genTree(count) {
+  const spiralN = Math.floor(count * 0.7);
+  for (let k = 0; k < count; k++) {
+    if (k < spiralN) {
+      const u = Math.random();
+      const h = Math.pow(u, 1.6);
+      const y = TREE_HEIGHT * h + 0.2;
+
+      let baseR = Math.pow(1 - h, 1.1) * 3.2;
+      const wave = Math.max(0, Math.sin((h * 5.8 + 0.15) * TAU));
+      baseR *= 1 + 0.65 * wave;
+
+      const angle = u * 9 * TAU + rnd(-0.22, 0.22);
+      const r = baseR * rnd(0.85, 1.08);
+      const x = Math.cos(angle) * r;
+      const z = Math.sin(angle) * r;
+
+      let boost = 1 - Math.abs(h - 0.55) * 1.5;
+      if (boost < 0.15) boost = 0.15;
+      // 深松针到亮绿：红蓝压低，加法叠加时也不会糊成一片白
+      const gr = 16 + Math.floor(48 * boost) + rndInt(-8, 14);
+      const gg = 105 + Math.floor(120 * boost) + rndInt(-14, 22);
+      const gb = 30 + Math.floor(52 * boost) + rndInt(-8, 16);
+
+      const sparkle = Math.random();
+      if (sparkle < 0.015) {
+        put(x, y, z, 255, rndInt(130, 180), rndInt(70, 110));   // 零星暖红小灯
+      } else if (sparkle < 0.095) {
+        put(x, y, z, 255, rndInt(228, 255), rndInt(170, 215));  // 暖白小灯
+      } else {
+        put(x, y, z, gr, gg, gb);
+      }
+    } else {
+      const h = Math.pow(Math.random(), 1.9);
+      const y = TREE_HEIGHT * h + 0.2 + rnd(-0.08, 0.08);
+
+      let baseR = Math.pow(1 - h, 1.1) * 4.3;
+      const wave = Math.max(0, Math.sin((h * 5.8 + 0.15) * TAU));
+      baseR *= 1 + 0.65 * wave;
+
+      const r = baseR * Math.sqrt(Math.random());
+      const angle = Math.random() * TAU;
+      const x = Math.cos(angle) * r + rnd(-0.08, 0.08);
+      const z = Math.sin(angle) * r + rnd(-0.08, 0.08);
+      put(x, y, z, rndInt(14, 48), rndInt(80, 150), rndInt(24, 70));
+    }
+  }
+}
+
+// ============ 地面光环 ============
+function genGround(count) {
+  const rings = [4.6, 6.0, 7.4, 8.8, 10.2, 11.4];
+  for (let k = 0; k < count; k++) {
+    const ring = rings[(Math.random() * rings.length) | 0];
+    const r = ring + gauss() * 0.3;
+    const theta = Math.random() * TAU;
+    const c = Math.random() < 0.15 ? rndInt(235, 255) : rndInt(190, 235);
+    put(Math.cos(theta) * r, -0.25, Math.sin(theta) * r, Math.round(c * 0.5), c, Math.round(c * 0.62));
+  }
+}
+
+// ============ 空中亮点 ============
+function genStars(count) {
+  for (let k = 0; k < count; k++) {
+    const base = rndInt(215, 255);
+    put(rnd(-18, 18), rnd(3, 18), rnd(-18, 18), base, base, base);
+  }
+}
+
+// ============ 树顶爱心（故意留暖粉，绿树里得有个焦点） ============
+function genHeart(count) {
+  const scale = 0.9;
+  const topY = TREE_HEIGHT + 0.05;
+  let made = 0;
+  while (made < count) {
+    const x = rnd(-1.3, 1.3);
+    const y = rnd(-1.4, 1.4);
+    const f = Math.pow(x * x + y * y - 1, 3) - x * x * Math.pow(y, 3);
+    if (f > 0) continue;
+
+    const dist = Math.hypot(x, y);
+    const factor = Math.max(0.35, 1.15 - 0.5 * dist);
+    put(x * scale * 0.8,
+        topY + (y + 1) * scale * 0.5,
+        rnd(-0.18, 0.18),
+        255,
+        Math.max(120, Math.min(255, 130 * factor + 80)),
+        Math.max(120, Math.min(255, 190 * factor + 70)));
+    made++;
+  }
+}
+
+genTree(N_TREE);
+genGround(N_GROUND);
+genStars(N_STAR);
+genHeart(N_HEART);
+
+// ============ 开场：光尘从底部盘旋着缠成一棵树 ============
+// 每个点记一个起点和入场节奏，绘制时插值回最终 3D 坐标
+const SX = new Float32Array(N), SY = new Float32Array(N), SZ = new Float32Array(N);
+const PX = new Float32Array(N), PY = new Float32Array(N), PZ = new Float32Array(N);
+const DELAY = new Float32Array(N), DUR = new Float32Array(N);
+let INTRO_MAX = 0;
+const T_GROUND_END = N_TREE + N_GROUND;
+const T_STAR_END   = T_GROUND_END + N_STAR;
+
+// 树本来就是 9 圈螺旋：h = u^1.6、转角 = u * 9 * TAU
+// 所以拿 u 当"沿螺旋从底到顶的进度"，按它排队出发就是一圈圈盘旋上升
+const RISE     = 3.4;   // 螺旋从底扫到顶的总时长（秒），调大更慢
+const JITTER   = 0.3;   // 同一圈里的出发错落
+const DUR_BASE = 1.8;   // 单颗粒子飞行时长
+const DUR_RAND = 1.2;
+
+// 火花必须跟粒子走同一条时间轴。粒子用 easeOutCubic 飞行、起飞极快：
+// 飞到一半时其实已经到位约 90%，所以"看起来树长到哪了"比"完全落定"
+// 早大约半个飞行时长。贴这个中间值最像跟着上升走。
+const FLY_MEAN  = JITTER / 2 + DUR_BASE + DUR_RAND / 2;   // ≈2.55s，完全落定
+const SPARK_LAG = FLY_MEAN * 0.5;                          // ≈1.28s，视觉到位
+const WAVE_END  = SPARK_LAG + RISE;                        // ≈4.68s，波前到顶
+
+for (let i = 0; i < N; i++) {
+  let h = (Y[i] - 0.2) / TREE_HEIGHT;
+  if (h < 0) h = 0; else if (h > 1) h = 1;
+  let phase = Math.pow(h, 1 / 1.6);   // 反推螺旋参数 u
+
+  // 空中星点是背景，早点铺开；其余一律按螺旋进度排队
+  if (i >= T_GROUND_END && i < T_STAR_END) phase = 0.12 + Math.random() * 0.18;
+
+  // 起点散在底部一片较宽的光雾里，别挤成一团亮球，出发角度跟着圈数转
+  const a0 = phase * 9 * TAU + rnd(-0.3, 0.3);
+  const r0 = 3.5 + Math.random() * 9.0;
+  SX[i] = Math.cos(a0) * r0;
+  SZ[i] = Math.sin(a0) * r0;
+  SY[i] = -0.5 - Math.random() * 6.0;
+
+  // 引入段的"更远处"：更散、更高、还各自多转半圈到一圈
+  // 收拢时每颗粒子走自己的弧线，整片雾就是盘旋着卷进来，而不是原地不动
+  const pa = a0 + rnd(0.5, 1.2) * TAU;
+  const pr = r0 * rnd(1.6, 2.4);
+  PX[i] = Math.cos(pa) * pr;
+  PZ[i] = Math.sin(pa) * pr;
+  PY[i] = SY[i] + rnd(-4.5, 5.5);
+
+  DELAY[i] = phase * RISE + Math.random() * JITTER;   // 同一圈里留一点错落
+  DUR[i] = DUR_BASE + Math.random() * DUR_RAND;       // 从底部飞到树上的时间
+  if (DELAY[i] + DUR[i] > INTRO_MAX) INTRO_MAX = DELAY[i] + DUR[i];
+}
+
+// ============ 前景大雪花 ============
+const flakes = [];
+function respawn(f) {
+  f.x = rnd(0, W);
+  f.y = rnd(-80, -10);
+  f.r = rnd(10, 16);
+  f.v = rnd(30, 45);
+  f.maxLife = (H + 80 - f.y) / f.v;
+  f.life = f.maxLife;
+}
+for (let k = 0; k < SNOW_COUNT; k++) {
+  const f = {};
+  respawn(f);
+  f.y = rnd(-80, H);           // 一开局就散开，别一起从顶上掉
+  f.life = (H + 80 - f.y) / f.v;
+  f.maxLife = f.life;
+  flakes.push(f);
+}
+
+// ============ 镜头：远处旋转推近 → 稍远仰视 → 最终俯视 ============
+const CAM_TIME = INTRO_MAX + 0.5;
+
+// 引入段到位进度：st=-LEAD → 0（最远），st=0 → 1（到位）
+// smoothstep 两端导数都是 0，和后面的推镜、自转无缝接上
+function leadK(st) {
+  if (st >= 0) return 1;
+  const q = Math.min(1, -st / LEAD);
+  return 1 - q * q * (3 - 2 * q);
+}
+
+// 镜头/亮度用上面的 smoothstep 保证衔接柔和；但粒子的收拢走匀速，
+// 否则两端导数为零，开头和到位前都会"看起来停住"
+function leadMove(st) {
+  if (st >= 0) return 1;
+  return Math.min(1, 1 + st / LEAD);
+}
+
+function cameraAt(st) {
+  let k = 1 - Math.min(1, Math.max(0, st) / CAM_TIME);
+  k = k * k * (3 - 2 * k);                  // 缓入缓出，别像硬切镜头
+  const pitch = PITCH + CAM_UP * k;
+  let dist = CAM_DIST * (H > W ? 0.8 : 1) * (1 + CAM_FAR * k);
+  if (st < 0) dist *= 1 + LEAD_FAR * (1 - leadK(st));
+  return {
+    pitch: pitch,
+    cosP: Math.cos(pitch),
+    sinP: Math.sin(pitch),
+    dist: dist,
+    height: CAM_HEIGHT - CAM_LOW * k
+  };
+}
+
+// 预渲染一颗带柔光的光斑：中心近白、外圈暖金、边缘透明
+// 比直接 fillRect 小方块显眼得多，几百颗也不吃性能
+function makeGlow(inner, mid, outer) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, inner);
+  grd.addColorStop(0.18, mid);
+  grd.addColorStop(0.48, outer);
+  grd.addColorStop(1, 'rgba(255, 140, 50, 0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  return c;
+}
+const GLOW_GOLD = makeGlow('rgba(255, 252, 238, 1)', 'rgba(255, 226, 156, 0.95)', 'rgba(255, 178, 82, 0.30)');
+
+// ============ 每帧 ============
+let angle = 0;
+let last = 0;
+let startT = 0;
+const sparks = [];      // 跟着螺旋波前跑的暖金火花
+let sparkAcc = 0;
+
+function frame(now) {
+  if (!startT) startT = now;
+  const elapsed = (now - startT) / 1000;
+  const st = elapsed - LEAD;             // 场景时间：引入段为负，0 起开始汇聚
+  const lk = leadK(st);
+  const intro = st < INTRO_MAX + 0.15;
+
+  let dt = last ? (now - last) / 1000 : 0.016;
+  last = now;
+  if (dt > 0.05) dt = 0.05;   // 切后台回来别让雪花瞬移
+
+  // 清屏
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // 加法混合：光点重叠处自己会变亮，也就不用按深度排序了
+  ctx.globalCompositeOperation = 'lighter';
+  // 引入段额外转过 LEAD_SPIN，到位时归零，跟稳态自转接上
+  const viewAngle = angle - LEAD_SPIN * (1 - lk);
+  const cosA = Math.cos(viewAngle);
+  const sinA = Math.sin(viewAngle);
+  const halfW = W / 2, halfH = H / 2;
+  const focal = Math.min(H * 0.63, W * 0.45);
+  const cam = cameraAt(st);
+  ctx.globalAlpha = 0.28 + 0.72 * lk;   // 远处光雾暗，越推越近越亮
+  const cosP = cam.cosP, sinP = cam.sinP;
+  const camDist = cam.dist, camHeight = cam.height;
+
+  for (let ci = 0; ci < 512; ci++) {
+    const list = buckets[ci];
+    if (!list) continue;
+    ctx.fillStyle = palette[ci];
+    for (let k = 0, len = list.length; k < len; k++) {
+      const i = list[k];
+      let x, y, z;
+      if (st < 0) {
+        // 引入：从更远处那片散雾匀速盘旋收拢到起步光团，st=0 时精确落在 SX/SY/SZ
+        const k = leadMove(st);
+        x = PX[i] + (SX[i] - PX[i]) * k;
+        y = PY[i] + (SY[i] - PY[i]) * k;
+        z = PZ[i] + (SZ[i] - PZ[i]) * k;
+      } else if (intro) {
+        let p = (st - DELAY[i]) / DUR[i];
+        if (p < 0) p = 0; else if (p > 1) p = 1;
+        const u = 1 - p;
+        const e = 1 - u * u * u;          // 飞过来，再缓缓落定
+        x = SX[i] + (X[i] - SX[i]) * e;
+        y = SY[i] + (Y[i] - SY[i]) * e;
+        z = SZ[i] + (Z[i] - SZ[i]) * e;
+      } else {
+        x = X[i]; y = Y[i]; z = Z[i];
+      }
+      const xz = x * cosA - z * sinA;
+      const zz = x * sinA + z * cosA;
+      const yp = y * cosP - zz * sinP;
+      const zp = y * sinP + zz * cosP + camDist;
+      if (zp <= 0.1) continue;
+
+      const f = focal / zp;
+      const sx = halfW + xz * f;
+      const sy = halfH - (yp - camHeight) * f;
+      if (sx < 0 || sx >= W || sy < 0 || sy >= H) continue;
+
+      let s = Math.round(3.6 - zp * 0.13);
+      if (s < 1) s = 1;
+      ctx.fillRect(sx | 0, sy | 0, s, s);
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // ============ 笔尖火花：跟着螺旋波前一路往上 ============
+  // 走的正是 genTree 里那条 9 圈螺旋的中心线；镜头怎么动它都跟着
+  // 由"粒子飞到一半"的时刻反推波前，贴住正在长出来的那一层
+  const front = Math.max(0, Math.min(1, (st - SPARK_LAG) / RISE));
+  const tipFade = Math.max(0, Math.min(1, (WAVE_END + 0.6 - st) / 0.6));
+  // 笔尖只在波前真的往上爬时出现，不在树根蓄力停留：
+  // 少了那段杵着不动的黄球，也不会和飘散的火星分成两个黄团
+  const sparkOn = intro && front > 0 && tipFade > 0;
+
+  // 3D -> 屏幕，火花、彗尾和笔尖共用这一套当前帧的相机
+  function proj(x, y, z) {
+    const xz = x * cosA - z * sinA;
+    const zz = x * sinA + z * cosA;
+    const yp = y * cosP - zz * sinP;
+    const zp = y * sinP + zz * cosP + camDist;
+    if (zp <= 0.1) return null;
+    const f = focal / zp;
+    return [halfW + xz * f, halfH - (yp - camHeight) * f];
+  }
+
+  if (sparkOn) {
+    const hh = Math.pow(front, 1.6);
+    const fy = TREE_HEIGHT * hh + 0.2;
+    let baseR = Math.pow(1 - hh, 1.1) * 3.2;
+    const wave = Math.max(0, Math.sin((hh * 5.8 + 0.15) * TAU));
+    baseR *= 1 + 0.65 * wave;
+    const fa = front * 9 * TAU;
+    const fx = Math.cos(fa) * baseR;
+    const fz = Math.sin(fa) * baseR;
+
+    // 只有一个发光笔尖：同心的两层柔光，不叠第三个小内芯（那会看成第二个黄点）
+    const tip = proj(fx, fy, fz);
+    if (tip) {
+      const pulse = 1 + 0.12 * Math.sin(st * 9);
+      const R = 27 * pulse;
+      ctx.globalAlpha = 0.26 * tipFade;
+      ctx.drawImage(GLOW_GOLD, tip[0] - R * 2, tip[1] - R * 2, R * 4, R * 4);
+      ctx.globalAlpha = 0.9 * pulse * tipFade;
+      ctx.drawImage(GLOW_GOLD, tip[0] - R * 0.85, tip[1] - R * 0.85, R * 1.7, R * 1.7);
+    }
+
+    // 火星短命、贴着笔尖甩出去，只留一小截尾迹，不再另起一团圆光
+    const tx = -Math.sin(fa), tz = Math.cos(fa);
+    sparkAcc += dt * 320;
+    while (sparkAcc >= 1 && sparks.length < 320) {
+      sparkAcc -= 1;
+      const L = rnd(0.25, 0.55);
+      const burst = rnd(0.2, 1.0);
+      sparks.push({
+        x: fx + rnd(-0.3, 0.3), y: fy + rnd(-0.3, 0.3), z: fz + rnd(-0.3, 0.3),
+        lx: fx, ly: fy, lz: fz,
+        vx: tx * burst + rnd(-0.7, 0.7),
+        vy: rnd(0.1, 0.7),
+        vz: tz * burst + rnd(-0.7, 0.7),
+        life: L, maxLife: L,
+        size: rnd(3, 7),
+        glow: GLOW_GOLD
+      });
+    }
+  }
+
+  if (sparks.length) {
+    ctx.strokeStyle = 'rgb(255, 190, 110)';
+    ctx.lineWidth = 1.2;
+    for (let j = sparks.length - 1; j >= 0; j--) {
+      const sp = sparks[j];
+      sp.life -= dt;
+      if (sp.life <= 0) { sparks.splice(j, 1); continue; }
+
+      sp.lx = sp.x; sp.ly = sp.y; sp.lz = sp.z;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.z += sp.vz * dt;
+      const damp = 1 - 0.6 * dt;             // 与帧率无关的轻微收束
+      sp.vx *= damp; sp.vz *= damp;
+
+      const cur = proj(sp.x, sp.y, sp.z);
+      if (!cur) continue;
+      const sx = cur[0], sy = cur[1];
+      if (sx < -40 || sx > W + 40 || sy < -40 || sy > H + 40) continue;
+
+      const fade = sp.life / sp.maxLife;
+      // 连回上一帧的位置，就是一小截彗尾
+      const prev = proj(sp.lx, sp.ly, sp.lz);
+      if (prev) {
+        ctx.globalAlpha = fade * 0.4;
+        ctx.beginPath();
+        ctx.moveTo(prev[0], prev[1]);
+        ctx.lineTo(sx, sy);
+        ctx.stroke();
+      }
+      const r = sp.size * (0.35 + fade * 0.9);
+      ctx.globalAlpha = fade * 0.9;
+      ctx.drawImage(sp.glow, sx - r, sy - r, r * 2, r * 2);
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // 文字：树快成形了再淡淡浮出来，别一开场就杵在那儿
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = Math.max(0, Math.min(1, (st - 4.2) / 1.8));
+  const fs = Math.max(24, Math.min(45, Math.round(W * 0.045)));
+  const pad = W < 600 ? 24 : 40;
+  const top = W < 600 ? H * 0.2 : H / 3;
+  const hand = '"Monotype Corsiva", "Snell Roundhand", "Segoe Script", "Apple Chancery", "Brush Script MT", cursive';
+  ctx.textBaseline = 'top';
+  ctx.shadowColor = 'rgba(255, 226, 208, 0.5)';
+  ctx.shadowBlur = fs * 0.35;
+
+  ctx.font = fs + 'px ' + hand;
+  ctx.fillStyle = '#fff6ee';
+  ctx.fillText('Merry Christmas, Joel', pad, top);
+
+  ctx.font = Math.max(17, Math.round(fs * 0.62)) + 'px ' + hand;
+  ctx.fillStyle = 'rgba(255, 232, 220, 0.78)';
+  ctx.fillText('Always be my sweetie', pad + 2, top + fs * 1.05);
+
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+
+  // 雪花：五层同心光晕，贴在最前面
+  const glow = [[1.3, 0.05], [1.0, 0.083], [0.75, 0.167], [0.55, 0.333], [0.45, 1]];
+  ctx.fillStyle = '#fff';
+  for (let k = 0; k < flakes.length; k++) {
+    const fl = flakes[k];
+    fl.y += fl.v * dt;
+    fl.life -= dt;
+    if (fl.life <= 0 || fl.y > H + 50) respawn(fl);
+    const phase = fl.life / fl.maxLife;
+    const a = (phase > 0.3 ? 1 : Math.max(0, phase / 0.3));
+    for (let j = 0; j < glow.length; j++) {
+      ctx.globalAlpha = a * glow[j][1];
+      if (ctx.globalAlpha <= 0) continue;
+      ctx.beginPath();
+      ctx.arc(fl.x, fl.y, fl.r * glow[j][0], 0, TAU);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  angle += SPIN * dt * 60;
+  requestAnimationFrame(frame);
+}
+
+window.addEventListener('resize', resize);
+window.addEventListener('pointerdown', () => { startT = 0; sparks.length = 0; sparkAcc = 0; });   // 点一下重看开场
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
