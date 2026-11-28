@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Merry Christmas</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  html, body { margin: 0; height: 100%; background: #040807; overflow: hidden; }
   canvas { display: block; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<audio id="song" src="song.mp3" loop preload="auto"></audio>
 <script>
 "use strict";
 
@@ -31,7 +32,7 @@ const CAM_UP      = 0.52;       // 开场把俯角抬成仰角（弧度）
 // 引入段：先从远处旋转着推近、由暗到亮，到位后才开始汇聚
 // 后面所有时序整体平移 LEAD 秒，相对关系一点不变
 const LEAD       = 1.7;         // 引入时长（秒）
-const LEAD_FAR   = 0.9;         // 在 cameraAt(0) 基础上再拉远多少
+const LEAD_FAR   = 1.15;        // 开场额外拉远多少（和 CAM_FAR 一起加到基准距离上）
 const LEAD_SPIN  = 1.7;         // 引入段旋转进来的弧度
 
 // 粒子数量（会按屏幕大小自动打折）
@@ -48,6 +49,79 @@ const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d', { alpha: false });
 let W = 0, H = 0, DPR = 1, bg = null;
 
+// ============ 背景音乐 ============
+// song.mp3 和这个 html 放同一个文件夹，用相对路径引用，别写绝对路径
+const song = document.getElementById('song');
+song.volume = 0;
+let musicOn = false;
+function tryPlay() {
+  musicOn = true;
+  const p = song.play();
+  if (p && p.catch) p.catch(() => { musicOn = false; });   // 被浏览器拦下就等交互解锁
+}
+tryPlay();   // 一进来就试着放
+
+// ============ 背景：底色渐变 + 柔光 + 虚焦光斑 + 暗角 ============
+// 一次性预渲染到离屏画布，每帧只贴一张图。全是大半径径向渐变，
+// 天然带"模糊"感，不用 filter: blur()，也不引任何外部图片。
+function buildBackground() {
+  const b = document.createElement('canvas');
+  b.width = W; b.height = H;
+  const g = b.getContext('2d');
+
+  // 底色：上冷墨绿、下暖褐，要能看出上冷下暖的层次
+  const base = g.createLinearGradient(0, 0, 0, H);
+  base.addColorStop(0,    '#08140f');
+  base.addColorStop(0.55, '#0b120d');
+  base.addColorStop(1,    '#1c110a');
+  g.fillStyle = base;
+  g.fillRect(0, 0, W, H);
+
+  const R = Math.max(W, H);
+
+  function halo(cx, cy, r, c0, c1) {
+    const grd = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+    grd.addColorStop(0, c0);
+    grd.addColorStop(0.5, c1);
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, W, H);
+  }
+  // 氛围光都铺在四周和下方，树背后保持暗，绿点才通透
+  halo(W * 0.14, H * 0.12, R * 0.58, 'rgba(46, 126, 88, 0.38)', 'rgba(20, 62, 44, 0.12)');
+  halo(W * 0.90, H * 0.26, R * 0.46, 'rgba(38, 100, 76, 0.26)',  'rgba(18, 52, 38, 0.08)');
+  halo(W * 0.50, H * 1.02, R * 0.72, 'rgba(198, 106, 44, 0.38)', 'rgba(122, 62, 26, 0.13)');
+  halo(W * 0.08, H * 0.90, R * 0.44, 'rgba(154, 80, 36, 0.20)',  'rgba(92, 46, 20, 0.07)');
+
+  // 几颗散在边缘的虚焦光斑，柔得没有边界
+  function bokehDot(cx, cy, r, rgb, a) {
+    const grd = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+    grd.addColorStop(0,    'rgba(' + rgb + ',' + a + ')');
+    grd.addColorStop(0.55, 'rgba(' + rgb + ',' + (a * 0.35) + ')');
+    grd.addColorStop(1,    'rgba(' + rgb + ',0)');
+    g.fillStyle = grd;
+    g.fillRect(cx - r, cy - r, r * 2, r * 2);
+  }
+  const bokeh = [
+    [0.13, 0.17, 0.17, '255, 214, 156', 0.17],
+    [0.85, 0.23, 0.12, '255, 230, 192', 0.14],
+    [0.91, 0.74, 0.20, '255, 188, 118', 0.13],
+    [0.20, 0.85, 0.14, '186, 232, 202', 0.11],
+    [0.64, 0.09, 0.10, '214, 234, 255', 0.10]
+  ];
+  for (const bk of bokeh) bokehDot(W * bk[0], H * bk[1], Math.min(W, H) * bk[2], bk[3], bk[4]);
+
+  // 暗角只压最外圈，别把四周那点氛围光吃掉
+  const vig = g.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.34,
+                                     W * 0.5, H * 0.5, R * 0.95);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(0,0,0,0.38)');
+  g.fillStyle = vig;
+  g.fillRect(0, 0, W, H);
+
+  return b;
+}
+
 function resize() {
   W = window.innerWidth;
   H = window.innerHeight;
@@ -57,10 +131,7 @@ function resize() {
   canvas.style.width  = W + 'px';
   canvas.style.height = H + 'px';
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  // 黑底里透出一点点暖色，比纯黑软，别做成那种渐变贺卡
-  bg = ctx.createRadialGradient(W * 0.5, H * 0.46, 0, W * 0.5, H * 0.46, Math.max(W, H) * 0.8);
-  bg.addColorStop(0, '#0d0908');
-  bg.addColorStop(1, '#000000');
+  bg = buildBackground();
 }
 resize();
 
@@ -206,7 +277,6 @@ genHeart(N_HEART);
 // ============ 开场：光尘从底部盘旋着缠成一棵树 ============
 // 每个点记一个起点和入场节奏，绘制时插值回最终 3D 坐标
 const SX = new Float32Array(N), SY = new Float32Array(N), SZ = new Float32Array(N);
-const PX = new Float32Array(N), PY = new Float32Array(N), PZ = new Float32Array(N);
 const DELAY = new Float32Array(N), DUR = new Float32Array(N);
 let INTRO_MAX = 0;
 const T_GROUND_END = N_TREE + N_GROUND;
@@ -216,15 +286,17 @@ const T_STAR_END   = T_GROUND_END + N_STAR;
 // 所以拿 u 当"沿螺旋从底到顶的进度"，按它排队出发就是一圈圈盘旋上升
 const RISE     = 3.4;   // 螺旋从底扫到顶的总时长（秒），调大更慢
 const JITTER   = 0.3;   // 同一圈里的出发错落
-const DUR_BASE = 1.8;   // 单颗粒子飞行时长
+const DUR_BASE = 1.8;   // 单颗粒子飞行时长基数
 const DUR_RAND = 1.2;
+const FLY_ADD  = LEAD * 0.5;   // 把飞行拉长，起飞更缓，和引入镜头叠在一起
 
-// 火花必须跟粒子走同一条时间轴。粒子用 easeOutCubic 飞行、起飞极快：
-// 飞到一半时其实已经到位约 90%，所以"看起来树长到哪了"比"完全落定"
-// 早大约半个飞行时长。贴这个中间值最像跟着上升走。
-const FLY_MEAN  = JITTER / 2 + DUR_BASE + DUR_RAND / 2;   // ≈2.55s，完全落定
-const SPARK_LAG = FLY_MEAN * 0.5;                          // ≈1.28s，视觉到位
-const WAVE_END  = SPARK_LAG + RISE;                        // ≈4.68s，波前到顶
+// 一条曲线走到底：粒子从发散光雾直接飞到树，中间不再设"起步光团"停靠站。
+// 出发时间整体前移进引入段（负 st），镜头推近时底部已经缓缓流动，
+// st=0 不再是开关，所以不会出现"全体收拢完停一下、再开始长树"的拼接。
+// 火花贴"视觉到位"层：缓入缓出飞到 e≈0.9 时 p≈0.80。
+const DUR_MEAN  = DUR_BASE + DUR_RAND / 2 + FLY_ADD;
+const SPARK_LAG = -LEAD + JITTER / 2 + 0.80 * DUR_MEAN;   // ≈1.05s
+const WAVE_END  = SPARK_LAG + RISE;                        // ≈4.45s，波前到顶
 
 for (let i = 0; i < N; i++) {
   let h = (Y[i] - 0.2) / TREE_HEIGHT;
@@ -234,23 +306,17 @@ for (let i = 0; i < N; i++) {
   // 空中星点是背景，早点铺开；其余一律按螺旋进度排队
   if (i >= T_GROUND_END && i < T_STAR_END) phase = 0.12 + Math.random() * 0.18;
 
-  // 起点散在底部一片较宽的光雾里，别挤成一团亮球，出发角度跟着圈数转
-  const a0 = phase * 9 * TAU + rnd(-0.3, 0.3);
-  const r0 = 3.5 + Math.random() * 9.0;
-  SX[i] = Math.cos(a0) * r0;
-  SZ[i] = Math.sin(a0) * r0;
-  SY[i] = -0.5 - Math.random() * 6.0;
+  // 起点是一大片边界模糊、有厚度的光雾，不是整齐的圆盘/圆柱：
+  // 半径走重尾分布（多数靠内、少数拉得很远，没有清晰外沿），高度上下铺开，
+  // 三轴各自再抖一点；额外转角让粒子飞向树时整体像旋着卷进去
+  const a0 = phase * 9 * TAU + rnd(0.5, 1.2) * TAU + rnd(-0.4, 0.4);
+  const r0 = 2.0 + Math.pow(Math.random(), 1.8) * 20.0;
+  SX[i] = Math.cos(a0) * r0 + rnd(-1.6, 1.6);
+  SZ[i] = Math.sin(a0) * r0 + rnd(-1.6, 1.6);
+  SY[i] = rnd(-9, 3) + Math.sin(a0 * 0.5) * 1.5;
 
-  // 引入段的"更远处"：更散、更高、还各自多转半圈到一圈
-  // 收拢时每颗粒子走自己的弧线，整片雾就是盘旋着卷进来，而不是原地不动
-  const pa = a0 + rnd(0.5, 1.2) * TAU;
-  const pr = r0 * rnd(1.6, 2.4);
-  PX[i] = Math.cos(pa) * pr;
-  PZ[i] = Math.sin(pa) * pr;
-  PY[i] = SY[i] + rnd(-4.5, 5.5);
-
-  DELAY[i] = phase * RISE + Math.random() * JITTER;   // 同一圈里留一点错落
-  DUR[i] = DUR_BASE + Math.random() * DUR_RAND;       // 从底部飞到树上的时间
+  DELAY[i] = -LEAD + phase * RISE + Math.random() * JITTER;   // 引入段里就陆续出发
+  DUR[i] = DUR_BASE + Math.random() * DUR_RAND + FLY_ADD;
   if (DELAY[i] + DUR[i] > INTRO_MAX) INTRO_MAX = DELAY[i] + DUR[i];
 }
 
@@ -273,35 +339,54 @@ for (let k = 0; k < SNOW_COUNT; k++) {
   flakes.push(f);
 }
 
+// ============ 点击落雪 ============
+// 点一下在指尖散出几片小雪：淡入、慢慢飘、末段淡出，落到下面就没了，不循环
+const clickFlakes = [];
+function addClickSnow(cx, cy) {
+  const count = rndInt(7, 12);
+  for (let k = 0; k < count; k++) {
+    const x = cx + rnd(-34, 34);
+    const y = cy + rnd(-26, 18);
+    const v = rnd(18, 38);
+    clickFlakes.push({
+      x: x, y: y,
+      vx: rnd(-9, 9), vy: v,
+      r: rnd(3.5, 8),
+      age: 0,
+      life: rnd(2.4, 4.2),     // 落一小段就淡掉，不残留、不循环
+      drift: rnd(0, TAU),
+      wob: rnd(0.5, 1.4)
+    });
+  }
+  if (clickFlakes.length > 160) clickFlakes.splice(0, clickFlakes.length - 160);
+}
+
 // ============ 镜头：远处旋转推近 → 稍远仰视 → 最终俯视 ============
 const CAM_TIME = INTRO_MAX + 0.5;
 
-// 引入段到位进度：st=-LEAD → 0（最远），st=0 → 1（到位）
-// smoothstep 两端导数都是 0，和后面的推镜、自转无缝接上
+// 只管引入段的亮度渐亮：远处暗，推近了亮，st=0 就到全亮
 function leadK(st) {
   if (st >= 0) return 1;
   const q = Math.min(1, -st / LEAD);
   return 1 - q * q * (3 - 2 * q);
 }
 
-// 镜头/亮度用上面的 smoothstep 保证衔接柔和；但粒子的收拢走匀速，
-// 否则两端导数为零，开头和到位前都会"看起来停住"
-function leadMove(st) {
-  if (st >= 0) return 1;
-  return Math.min(1, 1 + st / LEAD);
+// 镜头只有一条曲线：从最远处一路推到最终视角。
+// k = (1-q)^2.6 单调衰减 —— 开头最快、末尾自然收缓，中间任何时刻
+// 都不会"减速到停住、再重新加速"（这才是之前那段拼接感的来源）。
+const CAM_TOTAL = LEAD + CAM_TIME;
+function camK(st) {
+  const q = Math.min(1, Math.max(0, (st + LEAD) / CAM_TOTAL));
+  return Math.pow(1 - q, 2.6);
 }
-
 function cameraAt(st) {
-  let k = 1 - Math.min(1, Math.max(0, st) / CAM_TIME);
-  k = k * k * (3 - 2 * k);                  // 缓入缓出，别像硬切镜头
+  const k = camK(st);
   const pitch = PITCH + CAM_UP * k;
-  let dist = CAM_DIST * (H > W ? 0.8 : 1) * (1 + CAM_FAR * k);
-  if (st < 0) dist *= 1 + LEAD_FAR * (1 - leadK(st));
   return {
     pitch: pitch,
     cosP: Math.cos(pitch),
     sinP: Math.sin(pitch),
-    dist: dist,
+    dist: CAM_DIST * (H > W ? 0.8 : 1) * (1 + (CAM_FAR + LEAD_FAR) * k),
     height: CAM_HEIGHT - CAM_LOW * k
   };
 }
@@ -333,24 +418,27 @@ let sparkAcc = 0;
 function frame(now) {
   if (!startT) startT = now;
   const elapsed = (now - startT) / 1000;
-  const st = elapsed - LEAD;             // 场景时间：引入段为负，0 起开始汇聚
-  const lk = leadK(st);
+  const st = elapsed - LEAD;             // 场景时间：引入段为负；粒子从 -LEAD 就陆续出发
+  const lk = leadK(st);                  // 亮度渐亮
+  const ck = camK(st);                   // 镜头 / 额外旋转，共用一条连续曲线
   const intro = st < INTRO_MAX + 0.15;
 
   let dt = last ? (now - last) / 1000 : 0.016;
   last = now;
   if (dt > 0.05) dt = 0.05;   // 切后台回来别让雪花瞬移
 
+  // 音乐跟着画面一起缓缓浮出来，别一上来就满音量
+  if (musicOn && song.volume < 0.7) song.volume = Math.min(0.7, song.volume + dt * 0.4);
+
   // 清屏
   ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(bg, 0, 0, W, H);
 
   // 加法混合：光点重叠处自己会变亮，也就不用按深度排序了
   ctx.globalCompositeOperation = 'lighter';
-  // 引入段额外转过 LEAD_SPIN，到位时归零，跟稳态自转接上
-  const viewAngle = angle - LEAD_SPIN * (1 - lk);
+  // 额外转过 LEAD_SPIN，随镜头一起连续归零，跟稳态自转接上
+  const viewAngle = angle - LEAD_SPIN * ck;
   const cosA = Math.cos(viewAngle);
   const sinA = Math.sin(viewAngle);
   const halfW = W / 2, halfH = H / 2;
@@ -367,17 +455,10 @@ function frame(now) {
     for (let k = 0, len = list.length; k < len; k++) {
       const i = list[k];
       let x, y, z;
-      if (st < 0) {
-        // 引入：从更远处那片散雾匀速盘旋收拢到起步光团，st=0 时精确落在 SX/SY/SZ
-        const k = leadMove(st);
-        x = PX[i] + (SX[i] - PX[i]) * k;
-        y = PY[i] + (SY[i] - PY[i]) * k;
-        z = PZ[i] + (SZ[i] - PZ[i]) * k;
-      } else if (intro) {
+      if (intro) {
         let p = (st - DELAY[i]) / DUR[i];
         if (p < 0) p = 0; else if (p > 1) p = 1;
-        const u = 1 - p;
-        const e = 1 - u * u * u;          // 飞过来，再缓缓落定
+        const e = p * p * (3 - 2 * p);    // 缓入缓出：起飞不猛冲，落定不硬停
         x = SX[i] + (X[i] - SX[i]) * e;
         y = SY[i] + (Y[i] - SY[i]) * e;
         z = SZ[i] + (Z[i] - SZ[i]) * e;
@@ -407,9 +488,12 @@ function frame(now) {
   // 由"粒子飞到一半"的时刻反推波前，贴住正在长出来的那一层
   const front = Math.max(0, Math.min(1, (st - SPARK_LAG) / RISE));
   const tipFade = Math.max(0, Math.min(1, (WAVE_END + 0.6 - st) / 0.6));
+  // 波前刚启动时，白球从无到有缓缓浮出来，别一帧蹦出来
+  const tipIn = Math.max(0, Math.min(1, (st - SPARK_LAG) / 0.6));
+  const tipInE = tipIn * tipIn * (3 - 2 * tipIn);
   // 笔尖只在波前真的往上爬时出现，不在树根蓄力停留：
   // 少了那段杵着不动的黄球，也不会和飘散的火星分成两个黄团
-  const sparkOn = intro && front > 0 && tipFade > 0;
+  const sparkOn = intro && front > 0 && tipFade > 0 && tipIn > 0;
 
   // 3D -> 屏幕，火花、彗尾和笔尖共用这一套当前帧的相机
   function proj(x, y, z) {
@@ -436,16 +520,16 @@ function frame(now) {
     const tip = proj(fx, fy, fz);
     if (tip) {
       const pulse = 1 + 0.12 * Math.sin(st * 9);
-      const R = 27 * pulse;
-      ctx.globalAlpha = 0.26 * tipFade;
+      const R = 27 * pulse * (0.65 + 0.35 * tipInE);   // 大小跟着亮度一起长出来
+      ctx.globalAlpha = 0.26 * tipFade * tipInE;
       ctx.drawImage(GLOW_GOLD, tip[0] - R * 2, tip[1] - R * 2, R * 4, R * 4);
-      ctx.globalAlpha = 0.9 * pulse * tipFade;
+      ctx.globalAlpha = 0.9 * pulse * tipFade * tipInE;
       ctx.drawImage(GLOW_GOLD, tip[0] - R * 0.85, tip[1] - R * 0.85, R * 1.7, R * 1.7);
     }
 
     // 火星短命、贴着笔尖甩出去，只留一小截尾迹，不再另起一团圆光
     const tx = -Math.sin(fa), tz = Math.cos(fa);
-    sparkAcc += dt * 320;
+    sparkAcc += dt * 320 * tipInE;   // 火星跟着白球一起渐入
     while (sparkAcc >= 1 && sparks.length < 320) {
       sparkAcc -= 1;
       const L = rnd(0.25, 0.55);
@@ -507,6 +591,7 @@ function frame(now) {
   const pad = W < 600 ? 24 : 40;
   const top = W < 600 ? H * 0.2 : H / 3;
   const hand = '"Monotype Corsiva", "Snell Roundhand", "Segoe Script", "Apple Chancery", "Brush Script MT", cursive';
+  ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
   ctx.shadowColor = 'rgba(255, 226, 208, 0.5)';
   ctx.shadowBlur = fs * 0.35;
@@ -519,6 +604,15 @@ function frame(now) {
   ctx.fillStyle = 'rgba(255, 232, 220, 0.78)';
   ctx.fillText('Always be my sweetie', pad + 2, top + fs * 1.05);
 
+  // 署名挪到右下角：全小写、很小很淡，像随手签在角落，不跟上面两行挤
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
+  ctx.shadowBlur = fs * 0.12;
+  ctx.font = Math.max(12, Math.round(fs * 0.36)) + 'px ' + hand;
+  ctx.fillStyle = 'rgba(255, 226, 210, 0.38)';
+  ctx.fillText('your freddie', W - pad, H - pad * 0.85);
+
+  ctx.textAlign = 'left';
   ctx.shadowBlur = 0;
   ctx.shadowColor = 'transparent';
 
@@ -531,12 +625,33 @@ function frame(now) {
     fl.life -= dt;
     if (fl.life <= 0 || fl.y > H + 50) respawn(fl);
     const phase = fl.life / fl.maxLife;
-    const a = (phase > 0.3 ? 1 : Math.max(0, phase / 0.3));
+    const fadeIn = Math.min(1, (fl.maxLife - fl.life) / 0.5);   // 刚进画面时也轻轻浮出来
+    const a = fadeIn * (phase > 0.3 ? 1 : Math.max(0, phase / 0.3));
     for (let j = 0; j < glow.length; j++) {
       ctx.globalAlpha = a * glow[j][1];
       if (ctx.globalAlpha <= 0) continue;
       ctx.beginPath();
       ctx.arc(fl.x, fl.y, fl.r * glow[j][0], 0, TAU);
+      ctx.fill();
+    }
+  }
+
+  // 点击落下的小雪：淡入、慢飘、末段淡出，落到屏幕下方就消失
+  for (let k = clickFlakes.length - 1; k >= 0; k--) {
+    const cf = clickFlakes[k];
+    cf.age += dt;
+    cf.x += (cf.vx + Math.sin(cf.drift + cf.age * cf.wob) * 5) * dt;
+    cf.y += cf.vy * dt;
+    const q = cf.age / cf.life;
+    if (q >= 1 || cf.y > H + 20) { clickFlakes.splice(k, 1); continue; }
+    const fin = Math.min(1, cf.age / 0.45);
+    const fout = Math.min(1, (1 - q) / 0.35);
+    const ca = fin * fout * 0.55;
+    for (let j = 0; j < glow.length; j++) {
+      ctx.globalAlpha = ca * glow[j][1];
+      if (ctx.globalAlpha <= 0) continue;
+      ctx.beginPath();
+      ctx.arc(cf.x, cf.y, cf.r * glow[j][0], 0, TAU);
       ctx.fill();
     }
   }
@@ -547,7 +662,12 @@ function frame(now) {
 }
 
 window.addEventListener('resize', resize);
-window.addEventListener('pointerdown', () => { startT = 0; sparks.length = 0; sparkAcc = 0; });   // 点一下重看开场
+// 点一下：指尖落一小簇雪；顺便在音乐被浏览器拦下时解锁播放
+window.addEventListener('pointerdown', (e) => {
+  addClickSnow(e.clientX, e.clientY);
+  if (song.paused) tryPlay();
+});
+window.addEventListener('keydown', () => { if (song.paused) tryPlay(); });
 requestAnimationFrame(frame);
 </script>
 </body>
